@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>TabScreen</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:contain}
+#msg{position:fixed;inset:0;display:grid;place-items:center;padding:2rem;text-align:center;color:#eee;font:500 20px/1.4 system-ui}
+#msg.hint{inset:auto 0 24px;padding:0;font-size:15px;pointer-events:none}
+#msg.hint span{background:#000b;padding:.5em 1em;border-radius:99px}
+#note{position:fixed;left:50%;top:20px;transform:translateX(-50%);max-width:80%;background:#000d;color:#fff;padding:.7em 1.2em;border-radius:14px;font:500 15px/1.4 system-ui;text-align:center}
+#note[hidden],#msg:empty,#msg[hidden]{display:none}
+</style>
+<canvas id="c"></canvas><div id="msg"><span>Connecting…</span></div><div id="note" hidden></div>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), msg=$('msg');
+const ctx=cv.getContext('2d',{alpha:false,desynchronized:true});
+let ws,dec,live=false,stopped=false,retry,lastText='',lock;
+const say=(t,hint)=>{msg.className=hint?'hint':'';msg.innerHTML='<span></span>';msg.firstChild.textContent=t;msg.hidden=!t};
+const send=t=>{if(ws&&ws.readyState===1)ws.send(t)};
+
+// Developer options: ?debug=1 reports decoder timing; ?hw= and ?lat= try other decoder settings.
+const opt=new URLSearchParams(location.search),fed=new Map();let held=[],took=[];
+if(opt.get('debug'))setInterval(()=>{if(took.length){const m=a=>a.sort((x,y)=>x-y)[a.length>>1];send(`sdecode p50 ${m(took).toFixed(0)}ms, frames behind ${m(held)}`);took=[];held=[]}},1000);
+function draw(f){
+  if(opt.get('debug')){took.push(performance.now()-(fed.get(f.timestamp)??0));fed.delete(f.timestamp);held.push(fed.size)}
+  if(cv.width!==f.displayWidth||cv.height!==f.displayHeight){cv.width=f.displayWidth;cv.height=f.displayHeight}
+  ctx.drawImage(f,0,0);
+  send('d'+f.timestamp);f.close();inside--;settle();
+  if(!live){live=true;document.fullscreenElement?say(''):say('Tap for full screen',true)}
+}
+function restart(){if(dec&&dec.state!=='closed')dec.close();dec=null;send('k')}
+function decoder(d){
+  // The stream's own header (SPS) names the exact codec profile and level.
+  let i=0;while(i<d.length&&!(d[i]===0&&d[i+1]===0&&d[i+2]===1&&(d[i+3]&31)===7))i++;
+  const hex=n=>n.toString(16).padStart(2,'0');
+  const v=new VideoDecoder({output:draw,error:e=>{console.error('decoder',e);if(dec===v)restart()}});
+  owed=[];inside=0;
+  v.configure({codec:'avc1.'+hex(d[i+4])+hex(d[i+5])+hex(d[i+6]),optimizeForLatency:opt.get('lat')!=='0',hardwareAcceleration:opt.get('hw')||'prefer-hardware'});
+  return v;
+}
+// Acknowledge frames only while few are inside the decoder, so the Mac slows down and any backlog drains.
+// This decoder always keeps 2, plus the one it is working on. Its own decodeQueueSize does not count those.
+let owed=[],inside=0;
+function settle(){if(inside<=3){for(const n of owed)send('r'+n);owed=[]}}
+function frame(buf){
+  const h=new DataView(buf),key=h.getUint8(0)===1,seq=h.getUint32(1),data=new Uint8Array(buf,5);
+  if(!dec){if(!key)return;dec=decoder(data)}
+  if(opt.get('debug'))fed.set(seq,performance.now());
+  if(fresh){if(!key)return;fresh=false}
+  try{dec.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:seq,data}));inside++;owed.push(seq);settle()}catch(e){console.error(e);restart()}
+}
+
+// ---- Links. A page loaded over the cable ("home") can move between USB and Wi-Fi without reloading,
+// so full screen, the picture and the Mac's windows all stay put.
+const home=location.hostname==='localhost',token=opt.get('k'),me=Math.random().toString(36).slice(2);
+let link='',fresh=false,lastMsg=0,busy=false,addrs=[],noteTimer;
+try{addrs=JSON.parse(localStorage.addrs||'[]')}catch{}
+const wifiHost=a=>`${a}:8787`;
+const ping=(origin,ms)=>fetch(`${origin}/ping?k=${token}`,{mode:'no-cors',cache:'no-store',signal:AbortSignal.timeout(ms)}).then(()=>true,()=>false);
+function note(t,go){clearTimeout(noteTimer);const n=$('note');n.textContent=t;n.hidden=!t;n.onclick=()=>{n.hidden=true;go&&go()};if(t&&!go)noteTimer=setTimeout(()=>n.hidden=true,6000)}
+
+// Opens a socket and resolves once it is usable; null if it fails or takes too long.
+function dial(kind,host,ms){return new Promise(done=>{
+  const r=devicePixelRatio||1,w=Math.round(screen.width*r),h=Math.round(screen.height*r);
+  const s=new WebSocket(`${kind==='usb'?'ws':'wss'}://${host}/ws?k=${token}&w=${w}&h=${h}&v=${me}&home=${home?1:0}`);
+  const t=setTimeout(()=>{s.onopen=s.onclose=null;s.close();done(null)},ms);
+  s.binaryType='arraybuffer';
+  s.onopen=()=>{clearTimeout(t);adopt(s,kind);done(s)};
+  s.onclose=()=>{clearTimeout(t);done(null)};
+})}
+function adopt(s,kind){
+  const old=ws;ws=s;link=kind;lastMsg=performance.now();
+  fresh=true;owed=[];              // the decoder carries on from the new link's first key frame
+  if(old&&old!==s){old.onclose=old.onmessage=null;old.close()}
+  s.onmessage=e=>{if(ws!==s)return;lastMsg=performance.now();typeof e.data==='string'?told(e.data):frame(e.data)};
+  s.onclose=e=>{if(ws===s)lost(e.code)};
+}
+function told(t){
+  const v=t.slice(1);
+  if(t[0]==='m')say(lastText=v);
+  else if(t[0]==='n')note(v);
+  else if(t[0]==='u')toUSB();
+  else if(t[0]==='a'&&home){addrs=v?v.split(','):[];try{localStorage.addrs=JSON.stringify(addrs)}catch{}if(link==='usb')checkBackup()}
+}
+async function checkBackup(){
+  for(const a of addrs)if(await ping('https://'+wifiHost(a),3000)){send('b1');return}
+  send('b0');
+  // Chrome wants the Mac's own certificate accepted once per address before it will use it.
+  if(addrs.length)note('Tap here once to set up Wi-Fi, so the picture continues when you unplug',()=>location.href=`https://${wifiHost(addrs[0])}/?k=${token}&back=1`);
+}
+async function toUSB(){
+  if(!home||link==='usb'||busy)return;
+  busy=true;
+  if(await ping('http://localhost:8788',800))await dial('usb','localhost:8788',1500);
+  busy=false;
+  if(!ws)connect(true);
+}
+function lost(code){
+  ws=null;up();
+  if(code===4000){stopped=true;live=false;say('Now showing on another device. Tap to bring it back.');return}
+  if(code===4001){stopped=true;live=false;say((lastText||'The Mac could not start the display.')+' Tap to try again.');return}
+  connect(link==='usb');
+}
+async function connect(wifiFirst){
+  clearTimeout(retry);
+  if(stopped||document.hidden||ws||busy)return;
+  busy=true;
+  const usb=async()=>home&&await ping('http://localhost:8788',800)&&await dial('usb','localhost:8788',1500);
+  const wifi=async()=>{
+    for(const h of home?addrs.map(wifiHost):[location.host])if(await dial('wifi',h,2500))return true;
+  };
+  const ok=wifiFirst?await wifi()||await usb():await usb()||await wifi();
+  busy=false;
+  if(ok)return;
+  live=false;say('Reconnecting…');retry=setTimeout(connect,700);
+}
+// Notice a dead link from silence; the Mac answers every heartbeat.
+setInterval(()=>{
+  send('h');
+  if(ws&&performance.now()-lastMsg>(link==='usb'?1500:4000)){const s=ws;s.onclose=s.onmessage=null;s.close();lost(0)}
+},500);
+
+// ---- Touch. One finger clicks and drags, two scroll, holding still right-clicks. The S Pen points precisely.
+let touches=new Map(),mode='',start,hold,moved,queued='',glide,scroll={x:0,y:0};
+function at(x,y){
+  const W=innerWidth,H=innerHeight,k=Math.min(W/cv.width,H/cv.height),c=(v,full,size)=>Math.round(Math.min(Math.max((v-(full-size*k)/2)/(size*k),0),1)*65535);
+  return c(x,W,cv.width)+','+c(y,H,cv.height);
+}
+// At most one move per screen refresh, always sent before whatever follows it.
+function flush(){if(queued){send(queued);queued=''}}
+function later(m){if(!queued)requestAnimationFrame(flush);queued=m}
+function now(m){flush();send(m)}
+function up(){clearTimeout(hold);mode='';touches.clear();queued=''}
+const mid=()=>{let x=0,y=0;for(const p of touches.values()){x+=p.x;y+=p.y}return{x:x/touches.size,y:y/touches.size}};
+function sendScroll(dx,dy){
+  const k=Math.min(innerWidth/cv.width,innerHeight/cv.height);
+  scroll.x+=dx/(cv.width*k)*65535;scroll.y+=dy/(cv.height*k)*65535;
+  const x=Math.trunc(scroll.x),y=Math.trunc(scroll.y);
+  if(x||y){now(`S${x},${y}`);scroll.x-=x;scroll.y-=y}
+}
+const ready=()=>live&&document.fullscreenElement;
+cv.addEventListener('pointerdown',e=>{
+  if(!ready()||e.pointerType==='mouse'&&e.button>2)return;
+  cancelAnimationFrame(glide);cv.setPointerCapture(e.pointerId);
+  if(e.pointerType==='pen'||e.pointerType==='mouse'){mode='drag';now(`D${e.button===2||e.buttons&2?1:0},${at(e.clientX,e.clientY)}`);return}
+  touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(touches.size===1){
+    start={x:e.clientX,y:e.clientY};mode='wait';
+    hold=setTimeout(()=>{if(mode==='wait'){mode='done';const p=at(start.x,start.y);now('D1,'+p);now('U'+p);navigator.vibrate&&navigator.vibrate(15)}},500);
+  }else if(touches.size===2&&mode==='wait'){
+    clearTimeout(hold);mode='scroll';moved={...mid(),t:performance.now(),vx:0,vy:0};now('M'+at(moved.x,moved.y));
+  }
+});
+cv.addEventListener('pointermove',e=>{
+  if(!ready())return;
+  if(e.pointerType!=='touch'){later((mode==='drag'?'G':'M')+at(e.clientX,e.clientY));return}
+  const p=touches.get(e.pointerId);if(!p)return;
+  p.x=e.clientX;p.y=e.clientY;
+  if(mode==='wait'&&Math.hypot(p.x-start.x,p.y-start.y)>12){clearTimeout(hold);mode='drag';now('D0,'+at(start.x,start.y))}
+  if(mode==='drag')later('G'+at(p.x,p.y));
+  else if(mode==='scroll'&&touches.size>1){
+    const m=mid(),t=performance.now(),dt=Math.max(t-moved.t,1),dx=m.x-moved.x,dy=m.y-moved.y;
+    sendScroll(dx,dy);
+    const f=Math.min(dt/40,1);moved={x:m.x,y:m.y,t,vx:moved.vx*(1-f)+dx/dt*f,vy:moved.vy*(1-f)+dy/dt*f};
+  }
+});
+function lift(e){
+  const cancel=e.type==='pointercancel';
+  if(e.pointerType!=='touch'){if(mode==='drag'){now(cancel?'C':'U'+at(e.clientX,e.clientY));mode=''}return}
+  if(!touches.has(e.pointerId))return;
+  const p=at(e.clientX,e.clientY);
+  if(mode==='scroll'&&touches.size===2&&!cancel&&performance.now()-moved.t<60)coast(moved.vx,moved.vy);
+  touches.delete(e.pointerId);
+  if(mode==='drag'){now(cancel?'C':'U'+p);mode='done'}
+  else if(mode==='wait'&&!cancel){clearTimeout(hold);const q=at(start.x,start.y);now('D0,'+q);now('U'+q)}
+  if(!touches.size){clearTimeout(hold);mode=''}
+}
+cv.addEventListener('pointerup',lift);cv.addEventListener('pointercancel',lift);
+addEventListener('contextmenu',e=>e.preventDefault());
+// Let a scroll flick glide to a stop.
+function coast(vx,vy){
+  let t=performance.now();
+  const step=n=>{const dt=Math.min(n-t,40);t=n;const f=Math.exp(-dt/325);vx*=f;vy*=f;
+    if(!ready()||Math.hypot(vx,vy)<.03)return;
+    sendScroll(vx*dt,vy*dt);glide=requestAnimationFrame(step)};
+  glide=requestAnimationFrame(step);
+}
+
+async function awake(){try{if(!document.hidden)lock=await navigator.wakeLock.request('screen')}catch{}}
+addEventListener('click',async e=>{
+  if(e.target.id==='note')return;
+  if(stopped){stopped=false;say('Connecting…');connect()}
+  awake();
+  if(!document.fullscreenElement){
+    try{await document.documentElement.requestFullscreen({navigationUI:'hide'});await screen.orientation.lock('landscape')}catch{}
+  }
+  if(live)say('');
+});
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement){send('C');up();if(live)say('Tap for full screen',true)}});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(ws){const s=ws;ws=null;s.onclose=null;s.close()}live=false;up()}else{awake();connect()}
+});
+if(opt.get('back')&&!home)location.replace(`http://localhost:8788/?k=${token}`);
+else if('VideoDecoder' in window)connect();else say('Please open this page in an up-to-date Chrome.');
+</script></html>

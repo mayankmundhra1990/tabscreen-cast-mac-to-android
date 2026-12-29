@@ -1,0 +1,4 @@
+TabScreen.app/
+tools/
+.build/
+.DS_Store
