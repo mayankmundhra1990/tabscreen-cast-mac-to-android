@@ -2,7 +2,7 @@
 
 **TabScreen extends your Mac's display to a Samsung Galaxy Tab or other Android device, over USB or Wi-Fi.** The tablet becomes a real extra monitor, not a mirror, and nothing needs installing on it: it runs in Chrome.
 
-Think of it as a Sidecar-style second display for people whose tablet isn't an iPad.
+It is free for personal and other noncommercial use. Think of it as a Sidecar-style second display for people whose tablet isn't an iPad.
 
 <p><img src="docs/connect.png" width="300" alt="TabScreen window on the Mac showing the code to connect an Android tablet over Wi-Fi"> <img src="docs/connected.png" width="300" alt="TabScreen window on the Mac showing a tablet connected by USB cable"></p>
 
@@ -105,7 +105,13 @@ The app is plain Swift with no third-party libraries. Everything is in `Sources/
 
 ## Licence
 
-No licence has been chosen yet, so all rights are reserved for now.
+TabScreen is free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md).
+
+- **You can** use it for yourself, study it, change it and share it, as long as you pass on the licence and its copyright notice.
+- **You can't** use it commercially. That includes selling it, or building a paid product or service from its code.
+- Schools, charities and public bodies can use it.
+
+The licence text is what counts; this is only a summary. For commercial use, [open an issue](../../issues) to ask for separate permission.
 
 ---
 
