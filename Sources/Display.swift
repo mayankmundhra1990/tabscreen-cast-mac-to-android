@@ -21,8 +21,9 @@ final class ExtraDisplay {
         let s = CGVirtualDisplaySettings()
         s.hiDPI = 1
         // Retina modes: standard size, plus two that fit more on the screen.
-        s.modes = [4, 5, 6].map {
-            CGVirtualDisplayMode(width: UInt32(w * $0 / 8 & ~1), height: UInt32(h * $0 / 8 & ~1), refreshRate: 60)
+        s.modes = [4, 5, 6].map { (k: Int) -> CGVirtualDisplayMode in
+            let mw: Int = (w * k / 8) & ~1, mh: Int = (h * k / 8) & ~1
+            return CGVirtualDisplayMode(width: UInt32(mw), height: UInt32(mh), refreshRate: 60)
         }
         guard v.apply(s), v.displayID != 0 else { return nil }
     }

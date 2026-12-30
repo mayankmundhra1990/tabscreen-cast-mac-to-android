@@ -43,7 +43,10 @@ if [[ ! -f $KC ]]; then
   openssl rand -hex 16 > "$S/pass"; PW=$(<"$S/pass")
   printf '[req]\ndistinguished_name=d\nx509_extensions=e\nprompt=no\n[d]\nCN=TabScreen Local Signing\n[e]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > "$S/c.cnf"
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$S/c.cnf" -keyout "$S/k.pem" -out "$S/c.pem" 2>/dev/null
-  openssl pkcs12 -export -inkey "$S/k.pem" -in "$S/c.pem" -out "$S/i.p12" -passout "pass:$PW"
+  # OpenSSL 3+ writes AES-encrypted .p12 files that macOS's keychain cannot import; -legacy keeps
+  # the old format. LibreSSL (/usr/bin/openssl) has no -legacy flag and already writes the old one.
+  LEGACY=(); openssl pkcs12 -help 2>&1 | grep -q -- '-legacy' && LEGACY=(-legacy)
+  openssl pkcs12 -export $LEGACY -inkey "$S/k.pem" -in "$S/c.pem" -out "$S/i.p12" -passout "pass:$PW"
   security create-keychain -p "$PW" "$KC"
   security import "$S/i.p12" -k "$KC" -P "$PW" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s -k "$PW" "$KC" >/dev/null
@@ -51,6 +54,9 @@ if [[ ! -f $KC ]]; then
 fi
 security unlock-keychain -p "$(<"$S/pass")" "$KC"
 ID=$(security find-identity -p codesigning "$KC" | awk '/TabScreen Local Signing/{print $2; exit}')
+if [[ -z $ID ]]; then
+  echo "No signing identity in $KC. Delete \"$S\" and run ./build.sh again." >&2; exit 1
+fi
 # codesign only looks in listed keychains, so list ours just while signing, then restore.
 OLD=("${(@f)$(security list-keychains -d user | sed -E 's/^ *"(.*)"$/\1/')}")
 restore() { security list-keychains -d user -s "${OLD[@]}" }
